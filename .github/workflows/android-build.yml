@@ -1,0 +1,86 @@
+name: Build Royal Ludo APK from ZIP
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Royal Ludo ZIP
+        run: |
+          mkdir -p project
+          ZIP_FILE=$(ls royal-ludo-project.zip *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "Error: Repo root me koi .zip file nahi mili!"
+            exit 1
+          fi
+          echo "Extracting $ZIP_FILE..."
+          unzip -o "$ZIP_FILE" -d project
+          if [ ! -f "project/package.json" ]; then
+            INNER=$(find project -maxdepth 2 -name "package.json" | head -n 1)
+            if [ -n "$INNER" ]; then
+              mv "$(dirname "$INNER")"/* project/
+            fi
+          fi
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies & build web bundle
+        working-directory: project
+        run: |
+          npm install
+          npm run build
+
+      - name: Add Android platform & sync Capacitor
+        working-directory: project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Enable hardware acceleration in AndroidManifest.xml
+        working-directory: project
+        run: |
+          python3 - << 'PY'
+          import pathlib, re
+          manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          if 'android:hardwareAccelerated' not in text:
+              text = re.sub(
+                  r'(<application\b)',
+                  r'\1 android:hardwareAccelerated="true"',
+                  text,
+                  count=1
+              )
+              manifest.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Build Debug APK with Gradle
+        working-directory: project/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Royal Ludo APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Royal-Ludo-Debug-APK
+          path: project/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
